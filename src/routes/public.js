@@ -13,6 +13,7 @@ router.get('/stats', wrap(async (req, res) => {
   const { rows: [s] } = await query(
     `SELECT count(*) AS total,
             count(*) FILTER (WHERE status='Resolved') AS resolved,
+            count(*) FILTER (WHERE status NOT IN ('Resolved','Rejected')) AS open,
             COALESCE(avg(EXTRACT(EPOCH FROM (resolved_at - created_at))/86400) FILTER (WHERE status='Resolved'), 0)::float AS avg_days
        FROM tickets`)
   const rate = s.total ? (s.resolved / s.total) * 100 : 0
@@ -20,18 +21,23 @@ router.get('/stats', wrap(async (req, res) => {
     `SELECT d.id AS department, d.name,
             count(t.id) AS total,
             count(t.id) FILTER (WHERE t.status='Resolved') AS resolved,
+            count(t.id) FILTER (WHERE t.status NOT IN ('Resolved','Rejected')) AS open,
             COALESCE(avg(EXTRACT(EPOCH FROM (t.resolved_at - t.created_at))/86400) FILTER (WHERE t.status='Resolved'), 0)::float AS avg_days
        FROM departments d LEFT JOIN tickets t ON t.department_id=d.id
       GROUP BY d.id, d.name`)
   const leaderboard = board
     .map((b) => {
       const r = b.total ? (b.resolved / b.total) * 100 : 0
-      return { department: b.department, name: b.name, resolutionRate: Math.round(r), avgDays: Number(b.avg_days.toFixed(1)), score: score(r, b.avg_days) }
+      return {
+        department: b.department, name: b.name,
+        total: b.total, resolved: b.resolved, open: b.open,
+        resolutionRate: Math.round(r), avgDays: Number(b.avg_days.toFixed(1)), score: score(r, b.avg_days),
+      }
     })
     .sort((a, b) => b.score - a.score)
     .map((b, i) => ({ rank: i + 1, ...b }))
   res.json({
-    totalIssues: s.total, resolved: s.resolved,
+    totalIssues: s.total, resolved: s.resolved, open: s.open,
     resolutionRate: Math.round(rate), avgResolutionDays: Number(s.avg_days.toFixed(1)),
     developmentScore: score(rate, s.avg_days), leaderboard,
   })
