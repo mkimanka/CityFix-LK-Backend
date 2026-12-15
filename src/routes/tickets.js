@@ -15,11 +15,16 @@ router.use(authenticate)
 
 const getTicket = async (client, id) => (await client.query(`${TICKET_SELECT} WHERE t.id=$1`, [id])).rows[0]
 
-// Loads a ticket the current user is allowed to touch.
-async function ownedTicket(client, req, id) {
-  const params = [id]
+// Loads a ticket the current user is allowed to touch (accepts numeric id or CF-XXXX code).
+async function ownedTicket(client, req, idOrCode) {
+  const raw = String(idOrCode ?? '').trim()
+  const byCode = /^CF-\d+$/i.test(raw)
+  const byId = /^\d+$/.test(raw)
+  if (!byCode && !byId) throw new HttpError(404, 'Ticket not found')
+  const params = [byCode ? raw.toUpperCase() : Number(raw)]
   const scope = scopeClause(req.user, params)
-  const { rows } = await client.query(`${TICKET_SELECT} WHERE t.id=$1 AND ${scope}`, params)
+  const col = byCode ? 't.code' : 't.id'
+  const { rows } = await client.query(`${TICKET_SELECT} WHERE ${col}=$1 AND ${scope}`, params)
   if (!rows[0]) throw new HttpError(404, 'Ticket not found')
   return rows[0]
 }
@@ -42,10 +47,14 @@ router.get('/nearby', wrap(async (req, res) => {
   const lat = Number(req.query.lat), lng = Number(req.query.lng), radius = Number(req.query.radius ?? 2000)
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw new HttpError(400, 'lat and lng are required')
   const { rows } = await query(
-    `SELECT t.id, t.code, t.title, c.name AS category, t.priority, t.status, t.upvotes,
+    `SELECT t.id, t.code, t.title, t.description, c.name AS category, t.priority, t.status, t.upvotes,
+            t.address, t.department_id, o.name AS office, t.created_at,
+            (SELECT url FROM ticket_photos p WHERE p.ticket_id=t.id AND p.kind='report' ORDER BY id LIMIT 1) AS photo,
             ST_Y(t.location::geometry) AS lat, ST_X(t.location::geometry) AS lng,
             ST_Distance(t.location, ST_SetSRID(ST_MakePoint($2,$1),4326)::geography)::int AS distance_m
-       FROM tickets t JOIN categories c ON c.id=t.category_id
+       FROM tickets t
+       JOIN categories c ON c.id=t.category_id
+       LEFT JOIN offices o ON o.id=t.office_id
       WHERE t.status NOT IN ('Resolved','Rejected')
         AND ST_DWithin(t.location, ST_SetSRID(ST_MakePoint($2,$1),4326)::geography, $3)
       ORDER BY distance_m LIMIT 100`, [lat, lng, radius])
