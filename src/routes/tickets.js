@@ -129,10 +129,19 @@ router.post('/', requireRole('citizen'), upload.single('photo'), wrap(async (req
 
 // ---------- upvote / comment ----------
 router.post('/:id/upvote', requireRole('citizen'), wrap(async (req, res) => {
-  const r = await query('INSERT INTO upvotes (ticket_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [req.params.id, req.user.id])
-  if (r.rowCount) await query('UPDATE tickets SET upvotes = upvotes + 1 WHERE id=$1', [req.params.id])
-  const { rows } = await query('SELECT upvotes FROM tickets WHERE id=$1', [req.params.id])
-  if (!rows[0]) throw new HttpError(404, 'Ticket not found')
+  const raw = String(req.params.id ?? '').trim()
+  const byCode = /^CF-\d+$/i.test(raw)
+  const byId = /^\d+$/.test(raw)
+  if (!byCode && !byId) throw new HttpError(404, 'Ticket not found')
+  const { rows: found } = await query(
+    `SELECT id FROM tickets WHERE ${byCode ? 'code' : 'id'}=$1`,
+    [byCode ? raw.toUpperCase() : Number(raw)]
+  )
+  if (!found[0]) throw new HttpError(404, 'Ticket not found')
+  const tid = found[0].id
+  const r = await query('INSERT INTO upvotes (ticket_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [tid, req.user.id])
+  if (r.rowCount) await query('UPDATE tickets SET upvotes = upvotes + 1 WHERE id=$1', [tid])
+  const { rows } = await query('SELECT upvotes FROM tickets WHERE id=$1', [tid])
   res.json({ upvotes: rows[0].upvotes, added: r.rowCount === 1 })
 }))
 
