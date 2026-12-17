@@ -146,9 +146,24 @@ router.post('/:id/upvote', requireRole('citizen'), wrap(async (req, res) => {
 }))
 
 router.post('/:id/comments', wrap(async (req, res) => {
-  if (!req.body.body?.trim()) throw new HttpError(400, 'Comment is empty')
-  const { rows } = await query('INSERT INTO comments (ticket_id, user_id, body) VALUES ($1,$2,$3) RETURNING *',
-    [req.params.id, req.user.id, req.body.body.trim()])
+  const body = req.body.body?.trim()
+  if (!body) throw new HttpError(400, 'Comment is empty')
+  const raw = String(req.params.id ?? '').trim()
+  const byCode = /^CF-\d+$/i.test(raw)
+  const byId = /^\d+$/.test(raw)
+  if (!byCode && !byId) throw new HttpError(404, 'Ticket not found')
+  const { rows: found } = await query(
+    `SELECT id FROM tickets WHERE ${byCode ? 'code' : 'id'}=$1`,
+    [byCode ? raw.toUpperCase() : Number(raw)]
+  )
+  if (!found[0]) throw new HttpError(404, 'Ticket not found')
+  const { rows } = await query(
+    `WITH ins AS (
+       INSERT INTO comments (ticket_id, user_id, body) VALUES ($1,$2,$3) RETURNING *
+     )
+     SELECT ins.*, u.name AS author FROM ins JOIN users u ON u.id=ins.user_id`,
+    [found[0].id, req.user.id, body]
+  )
   res.status(201).json(rows[0])
 }))
 
