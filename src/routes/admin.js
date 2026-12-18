@@ -11,14 +11,31 @@ router.get('/overview', wrap(async (req, res) => {
   const { rows: [r] } = await query(
     `SELECT (SELECT count(*) FROM tickets) AS tickets,
             (SELECT count(*) FROM tickets WHERE status NOT IN ('Resolved','Rejected')) AS open,
+            (SELECT count(*) FROM tickets WHERE status='Resolved') AS resolved,
             (SELECT count(*) FROM tickets WHERE sla_due < now() AND status NOT IN ('Resolved','Rejected')) AS sla_breached,
             (SELECT count(*) FROM users WHERE role='citizen') AS citizens,
-            (SELECT count(*) FROM users WHERE role IN ('engineer','office')) AS staff`)
+            (SELECT count(*) FROM users WHERE role IN ('engineer','office')) AS staff,
+            (SELECT count(*) FROM offices WHERE active) AS active_offices,
+            (SELECT count(*) FROM offices) AS total_offices`)
   const { rows: byDept } = await query(
-    `SELECT department_id AS department, count(*) AS total,
-            count(*) FILTER (WHERE status NOT IN ('Resolved','Rejected')) AS open
-       FROM tickets GROUP BY department_id ORDER BY department_id`)
-  res.json({ ...r, byDepartment: byDept })
+    `SELECT d.id AS department, d.name,
+            count(t.id) AS total,
+            count(t.id) FILTER (WHERE t.status NOT IN ('Resolved','Rejected')) AS open,
+            count(t.id) FILTER (WHERE t.status='Resolved') AS resolved,
+            COALESCE(avg(EXTRACT(EPOCH FROM (t.resolved_at - t.created_at))/86400) FILTER (WHERE t.status='Resolved'), 0)::float AS avg_days,
+            COALESCE(
+              round(
+                100.0 * count(t.id) FILTER (WHERE (t.status='Resolved' AND t.resolved_at <= t.sla_due) OR (t.status NOT IN ('Resolved','Rejected') AND t.sla_due >= now()))
+                / NULLIF(count(t.id), 0)
+              ), 100
+            )::int AS sla_met_pct
+       FROM departments d LEFT JOIN tickets t ON t.department_id=d.id
+      GROUP BY d.id, d.name ORDER BY d.id`)
+  const { rows: byCategory } = await query(
+    `SELECT c.name, count(t.id) AS count
+       FROM categories c LEFT JOIN tickets t ON t.category_id=c.id
+      GROUP BY c.id, c.name ORDER BY count DESC, c.name`)
+  res.json({ ...r, byDepartment: byDept, byCategory })
 }))
 
 router.get('/users', wrap(async (req, res) => {
@@ -101,8 +118,13 @@ router.get('/audit-logs', wrap(async (req, res) => {
 
 router.get('/escalations', wrap(async (req, res) => {
   const { rows } = await query(
-    `SELECT e.id, e.level, e.reason, e.created_at, t.code, t.title, t.department_id
-       FROM escalations e JOIN tickets t ON t.id=e.ticket_id ORDER BY e.created_at DESC LIMIT 200`)
+    `SELECT e.id, e.level, e.reason, e.created_at,
+            t.code, t.title, t.department_id, t.priority, t.sla_due, t.status AS ticket_status,
+            o.name AS office_name
+       FROM escalations e
+       JOIN tickets t ON t.id=e.ticket_id
+       LEFT JOIN offices o ON o.id=t.office_id
+      ORDER BY e.created_at DESC LIMIT 200`)
   res.json(rows)
 }))
 
