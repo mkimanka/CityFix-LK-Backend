@@ -61,6 +61,23 @@ router.get('/nearby', wrap(async (req, res) => {
   res.json(rows)
 }))
 
+// ---------- list transfers for office admin (incoming & outgoing) ----------
+router.get('/transfers', requireRole('office', 'admin'), wrap(async (req, res) => {
+  const dept = req.user.role === 'office' ? req.user.department : req.query.department
+  const params = dept ? [dept] : []
+  const where = dept ? 'WHERE tr.from_dept=$1 OR tr.to_dept=$1' : ''
+  const { rows } = await query(
+    `SELECT tr.id, tr.ticket_id, t.code AS ticket_code, t.title, t.address, t.ward,
+            tr.from_dept, tr.to_dept, tr.reason, tr.status, tr.created_at, tr.decided_at,
+            u.name AS requested_by_name
+       FROM transfers tr
+       JOIN tickets t ON t.id=tr.ticket_id
+       JOIN users u ON u.id=tr.requested_by
+       ${where}
+      ORDER BY tr.created_at DESC LIMIT 100`, params)
+  res.json(rows)
+}))
+
 // ---------- detail with timeline, photos, proofs, comments ----------
 router.get('/:id', wrap(async (req, res) => {
   const t = await ownedTicket({ query }, req, req.params.id)
