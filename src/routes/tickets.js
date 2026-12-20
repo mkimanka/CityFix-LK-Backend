@@ -78,6 +78,39 @@ router.get('/transfers', requireRole('office', 'admin'), wrap(async (req, res) =
   res.json(rows)
 }))
 
+// ---------- AI preview classify (citizen uploads photo before submitting) ----------
+router.post('/classify', upload.single('photo'), wrap(async (req, res) => {
+  if (!req.file) throw new HttpError(400, 'A photo is required')
+  const ai = await classifyImage(req.file)
+  let departmentId = null
+  let priorityOverride = null
+
+  if (ai.category) {
+    const { rows } = await query('SELECT department_id FROM categories WHERE name=$1', [ai.category])
+    departmentId = rows[0]?.department_id ?? null
+    if (
+      ai.category === 'Fallen tree' &&
+      Array.isArray(ai.detections) &&
+      ai.detections.some((d) => d.class_name === 'Streetlight')
+    ) {
+      departmentId = 'CEB'
+      priorityOverride = 'Critical'
+    }
+  }
+
+  const severity = ai.severity ?? 5
+  const priority = priorityOverride ?? priorityFromScore(severity)
+  res.json({
+    category: ai.category ?? null,
+    confidence: ai.confidence ?? null,
+    severity,
+    priority,
+    departmentId,
+    detections: ai.detections || [],
+    fallback: Boolean(ai.fallback || !ai.category),
+  })
+}))
+
 // ---------- detail with timeline, photos, proofs, comments ----------
 router.get('/:id', wrap(async (req, res) => {
   const t = await ownedTicket({ query }, req, req.params.id)
@@ -99,7 +132,8 @@ router.post('/', requireRole('citizen'), upload.single('photo'), wrap(async (req
   if (!req.file) throw new HttpError(400, 'A photo is required')
 
   const ai = await classifyImage(req.file, req.body.category)
-  const categoryName = ai.category ?? req.body.category
+  // Respect citizen's explicit category choice if provided (e.g. after correcting a low-confidence AI preview)
+  const categoryName = req.body.category || ai.category
   const { rows: cat } = await query('SELECT id, name FROM categories WHERE name=$1', [categoryName])
   if (!cat[0]) throw new HttpError(400, 'Unknown category. Choose one of: Pothole, Water leak, Garbage, Streetlight, Fallen tree')
 
