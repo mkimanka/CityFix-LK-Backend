@@ -101,7 +101,7 @@ router.post('/', requireRole('citizen'), upload.single('photo'), wrap(async (req
   const ai = await classifyImage(req.file, req.body.category)
   const categoryName = ai.category ?? req.body.category
   const { rows: cat } = await query('SELECT id, name FROM categories WHERE name=$1', [categoryName])
-  if (!cat[0]) throw new HttpError(400, 'Unknown category. Choose one of: Pothole, Water leak, Garbage, Streetlight')
+  if (!cat[0]) throw new HttpError(400, 'Unknown category. Choose one of: Pothole, Water leak, Garbage, Streetlight, Fallen tree')
 
   const out = await tx(async (client) => {
     // 1) duplicate within the radius: merge as an upvote instead of a new ticket
@@ -116,8 +116,12 @@ router.post('/', requireRole('citizen'), upload.single('photo'), wrap(async (req
     }
 
     // 2) priority, routing, SLA
-    const priority = priorityFromScore(ai.severity ?? 5)
-    const route = await routeTicket(client, cat[0].id, lng, lat)
+    const route = await routeTicket(client, cat[0].id, lng, lat, {
+      title: req.body.title || '',
+      description: req.body.description || '',
+      detections: ai.detections || [],
+    })
+    const priority = route.priorityOverride ?? priorityFromScore(ai.severity ?? 5)
     const due = await slaDue(client, cat[0].id, priority)
 
     const { rows } = await client.query(
@@ -126,8 +130,8 @@ router.post('/', requireRole('citizen'), upload.single('photo'), wrap(async (req
        VALUES ($1,$2,$3,$4,$5,ST_SetSRID(ST_MakePoint($6,$7),4326)::geography,$8,$9,$10,$11,$12,$13,$14,$15)
        RETURNING id`,
       [req.body.title || `${cat[0].name} reported`, req.body.description || null, cat[0].id, priority,
-       ai.severity ?? 5, lng, lat, req.body.address || null, req.body.ward || null, req.user.id,
-       route.departmentId, route.officeId, ai.category ?? null, ai.confidence ?? null, due])
+      ai.severity ?? 5, lng, lat, req.body.address || null, req.body.ward || null, req.user.id,
+      route.departmentId, route.officeId, ai.category ?? null, ai.confidence ?? null, due])
     const id = rows[0].id
     await client.query('INSERT INTO ticket_photos (ticket_id, url, kind, uploaded_by) VALUES ($1,$2,$3,$4)',
       [id, await saveFile(req.file), 'report', req.user.id])
